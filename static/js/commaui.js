@@ -119,6 +119,7 @@ export class CommaScreen {
       const M = cam.Mfull || uncalibratedM(cam.Kfull);
       const fr = miciFrame(cam.Kfull, M, CW, H, wide, hud?.vEgo || 0);
       ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(frame, fr.tx, fr.ty, sensorW * fr.zoom, sensorH * fr.zoom);
       proj = { M, fr };
     } else if (frame) {   // a comma that sends no sensor intrinsics: the picture, covering the area

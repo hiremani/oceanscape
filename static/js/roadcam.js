@@ -3,7 +3,7 @@
 // path, lane lines, road edges and leads over it. Mirror: the comma 4's own driving screen, its shape (536 x 240),
 // its camera choice and everything it draws (commaui.js). The window can be dragged and resized in any of them; a
 // tap shows its controls (close, and the style).
-// The video is H.264 from the comma's livestream encoder, decoded here with WebCodecs; the overlay is drawn
+// The video is H.264 from the comma's livestream encoder (8 Mbit/s, a keyframe a second), decoded here with WebCodecs; the overlay is drawn
 // here too, onto each frame from the model output computed from that frame (roadcam_geom.js has the maths).
 import { $, iconSvg, setClass, setText } from './util.js';
 import {
@@ -12,6 +12,7 @@ import {
 } from './roadcam_geom.js';
 import { CommaScreen } from './commaui.js';
 import { extraLatencyMs } from './measure_stats.js';   // drive measurements (measure.js)
+import { Pacer } from './roadcam_pace.js';
 
 const MODELS_KEPT = 30;          // 1.5 s of model output, to match frames against
 // A decoded frame waits at most this long for the model output computed from it (it's usually there already).
@@ -50,6 +51,7 @@ export class RoadCam {
     this.configuring = false;
     this.codec = null;
     this.needKey = true;
+    this.pacer = new Pacer();     // encoded frames, released to the decoder at the camera's pace (roadcam_pace.js)
     this.pending = [];            // decoded frames waiting for their model output: {frame, frameId, camera, at}
     this.shown = null;            // the frame on screen
     this.models = [];
@@ -247,6 +249,8 @@ export class RoadCam {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.needKey = true;
+    this.noDecoder = false;
+    this.pacer.reset();
     this.lastFrameAt = performance.now();   // the stall clock starts now
     ws.onopen = () => { if (this.ws === ws) { this.retry = 0; this.lastFrameAt = performance.now(); } };
     ws.onmessage = (ev) => {
@@ -295,14 +299,35 @@ export class RoadCam {
     const lag = extraLatencyMs(this.lastFrameAt, f.tsNs, this.lagBest);
     if (lag.lag != null && lag.lag > 10000) this.lagBest = null;   // the comma restarted (new clock)
     else if (lag.lag != null) { this.lagBest = lag.best; st.lagSum += lag.lag; st.lagN++; }
-    if (this.needKey && !f.key) return;
-    if (f.key && !this.decoder) {
-      if (!this.configuring) {
-        const codec = avcCodec(f.data);
-        if (codec) this.makeDecoder(codec);
+    this.pacer.push(f, this.lastFrameAt);
+    this.feed(this.lastFrameAt);
+  }
+
+  /**
+   * Frames whose time has come go from the playout buffer to the decoder (on arrival and on every animation frame).
+   * Before the decoder exists the buffer waits at a keyframe: the decoder is made from it and starts with it, so the
+   * picture doesn't wait for the keyframe after (one a second).
+   */
+  feed(now) {
+    if (this.noDecoder) { this.pacer.clear(); return; }   // this screen can't decode the stream: nothing to hold
+    if (!this.decoder || this.decoder.state !== 'configured') {
+      for (let f = this.pacer.peek(); f; f = this.pacer.peek()) {
+        if (f.key && f.camera === this.camera) {
+          if (!this.configuring && !this.decoder) {
+            const codec = avcCodec(f.data);
+            if (codec) this.makeDecoder(codec); else this.pacer.drop();
+          }
+          return;
+        }
+        this.pacer.drop();
       }
-      return;   // decoding starts at the keyframe after the decoder is set up (one every 5 frames)
+      return;
     }
+    for (let f = this.pacer.next(now); f; f = this.pacer.next(now)) this.decodeFrame(f);
+  }
+
+  decodeFrame(f) {
+    if (f.camera !== this.camera || (this.needKey && !f.key)) return;
     if (!this.decoder || this.decoder.state !== 'configured') return;
     if (this.decoder.decodeQueueSize > MAX_DECODE_QUEUE && !f.key) { this.needKey = true; return; }
     this.needKey = false;
@@ -326,7 +351,7 @@ export class RoadCam {
         if ((await VideoDecoder.isConfigSupported(c)).supported) { config = c; break; }
       }
       if (!this.isOpen || camera !== this.camera || this.decoder) return;
-      if (!config) { this.error = `this screen can’t decode ${codec}`; this.say(`This screen can’t decode the camera’s video (${codec}).`); return; }
+      if (!config) { this.error = `this screen can’t decode ${codec}`; this.noDecoder = true; this.say(`This screen can’t decode the camera’s video (${codec}).`); return; }
       const decoder = new VideoDecoder({
         output: (frame) => {
           if (!this.isOpen || camera !== this.camera || decoder !== this.decoder) { frame.close(); return; }
@@ -359,6 +384,7 @@ export class RoadCam {
     if (this.decoder) { try { this.decoder.close(); } catch { /* closed */ } }
     this.decoder = null;
     this.needKey = true;
+    this.pacer.clear();
     this.dropPending();
   }
 
@@ -371,6 +397,7 @@ export class RoadCam {
   frame() {
     if (!this.isOpen) return;
     const now = performance.now();
+    this.feed(now);
     const next = this.pick(now);
     if (next) {
       if (this.shown) this.shown.frame.close();
@@ -401,7 +428,7 @@ export class RoadCam {
     // drive measurements (measure.js): the same second with the decode time, arrival delay and decoder queue
     this.measured = this.camStats && { ...this.camStats, camera: this.camera, hw: this.decoderHw || null,
       decodeMs: st.decodeN ? st.decodeSum / st.decodeN : null, lagMs: st.lagN ? st.lagSum / st.lagN : null,
-      queue: this.decoder ? this.decoder.decodeQueueSize : null };
+      queue: this.decoder ? this.decoder.decodeQueueSize : null, paceMs: Math.round(this.pacer.delay), held: this.pacer.length };
     this.resetStats();
   }
 
@@ -469,6 +496,8 @@ export class RoadCam {
     const cam = this.calib?.cameras?.[camera];
     const M = cam?.M && cam.width === width && cam.height === height ? cam.M : null;
     const fit = fitStream(width, height, vw, vh, M, ZOOM[camera]);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';   // the 720p picture is usually drawn larger than it is
     ctx.drawImage(frame, fit.tx, fit.ty, width * fit.scale, height * fit.scale);
     const model = M ? modelFor(this.models, frameId, camera) : null;
     if (model) this.drawModel(ctx, model, projector(M, fit), vw, vh);
