@@ -21,6 +21,7 @@ import { mapReference, mapRoadFrame, mapAlignMatrix, freshPlacement, lineAlong, 
 import { RoadNetwork } from './roadnet.js';
 import { MapFeatures } from './mapfeatures.js';
 import { RouteView } from './routeview.js';
+import { RealWorld } from './realworld.js';   // Real world 3D (prototype): Google's photorealistic tiles in Top and Drone
 import { Buildings } from './buildings.js';   // [buildings] OSM buildings (buildings.js)
 import { STEER_RATIO } from './vehicle.js';
 // Reality View phase 1: planner intent on the road, provenance styling, sun lighting
@@ -358,6 +359,7 @@ export class CarScene {
     this.roadnet = new RoadNetwork(this.mapGroup);
     this.mapFeatures = new MapFeatures(this.mapGroup);
     this.route = new RouteView(this.mapGroup);   // the nav app's route on the roads (navroute.js), set by setNav
+    this.realWorld = new RealWorld(this.mapGroup, this.camera, this.renderer);   // Real world 3D (realworld.js)
     this.buildings = new Buildings(this.mapGroup);   // [buildings] the map's buildings around the car (buildings.js)
     this.roadSrc = { mode: 'camera', pending: 0, lost: 0, fade: 0 };   // whose road is drawn: the map's or the cameras' (_road)
     this.place = freshPlacement();   // where the car is drawn across the map's road (mapsurface.js)
@@ -492,6 +494,7 @@ export class CarScene {
     const t = this.theme;
     this.scene.background = new THREE.Color(t.bg);
     this.scene.fog = new THREE.Fog(t.bg, 70, 190);
+    this.fogBase = [70, 190];   // Real world 3D pushes it out while it shows (frame)
     this.ground.material.color.set(t.ground);
     this.ground.material.userData.uniforms.uBg.value.set(t.bg);
     this.ground.material.userData.uniforms.uContrast.value = dark ? 0.85 : 0.15;
@@ -1563,7 +1566,7 @@ export class CarScene {
     const f = this.state && this.state.fisker;
     this.ourSignal = this.mapFeatures.update(map, showMap && s.showSigns !== false, f ? f.tlr : null, this.pose, this.clock);
     // [buildings] the map's buildings (buildings.js): placed by the pose origin, cells picked around the car, gone at perf.js's resolution floor
-    this.buildings.update({ pose: this.pose, origin: this.state && this.state.pose ? this.state.pose.origin : null, show: showMap && s.showBuildings !== false,
+    this.buildings.update({ pose: this.pose, origin: this.state && this.state.pose ? this.state.pose.origin : null, show: showMap && s.showBuildings !== false && !this.realWorld.shown,
       renderScale: this.renderScale, autoScale: (s.renderScale ?? 'auto') === 'auto', car: this.target, dt });
   }
 
@@ -1651,6 +1654,13 @@ export class CarScene {
     // camera on road (videoground.js): its road memory pass renders before the view does
     if (this.videoGround) this.videoGround.update(dt);
     if (this.npuSigns) this.npuSigns.update(this.npu, this.pose, this.settings.npu === true);   // NPU detector's signals (npu_signs.js)
+    // Real world 3D (realworld.js): after the camera has moved; it takes the drawn ground's place and pushes the fog out
+    this.realWorld.update({ setting: this.settings.realWorld === true, key: (this.settings.googleTilesKey || '').trim(), view: this.view,
+      origin: this.state && this.state.pose ? this.state.pose.origin : null, pose: this.pose,
+      renderScale: this.renderScale, autoScale: (this.settings.renderScale ?? 'auto') === 'auto', dt });
+    if (this.realWorld.shown) this.ground.visible = false;
+    const fog = this.realWorld.fog() || this.fogBase;
+    if (this.scene.fog && fog) { this.scene.fog.near = fog[0]; this.scene.fog.far = fog[1]; }
     this.renderer.render(this.scene, this.camera);
     this._labels();   // after render: the camera's matrices are this frame's
   }

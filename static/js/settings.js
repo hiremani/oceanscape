@@ -647,6 +647,27 @@ export class Settings {
       );
     }
     body.append(el('div.section', el('h3', 'Camera on road'), el('div.rows', camRows)));
+    // ---- Real world 3D (realworld.js; prototype) ----
+    const rwOn = s.realWorld === true;
+    this.realWorldNow = el('small.cur', '');
+    const rwRows = [
+      el('div.row', el('div.lbl', el('b', 'Real world 3D'),
+        el('small', 'Prototype. Google\'s photorealistic 3D city -- the real buildings, trees and ground -- around the car in the Top and ' +
+          'Drone views, in place of the block buildings and the drawn ground. Streams over this screen\'s internet while it shows, ' +
+          'with your own Google Maps Platform key; off by default until it has been measured on this screen.')),
+        this.app.switch(rwOn, v => { set('realWorld', v); this.show('display', true); })),
+    ];
+    if (rwOn) {
+      rwRows.push(
+        el('p.desc', 'Needs a Google Cloud project with the Map Tiles API on and an API key (restrict it to the Map Tiles API). ' +
+          'Google charges per use past a monthly free amount: see its pricing page. The key stays on this screen.'),
+        el('input.sig-filter', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'Google Maps Platform API key',
+          value: s.googleTilesKey || '', onchange: (e) => { set('googleTilesKey', e.target.value.trim()); this.showRealWorld(); } }),
+        el('div.rows', el('div.row', el('div.lbl', el('b', 'Now'), this.realWorldNow))),
+      );
+    }
+    body.append(el('div.section', el('h3', 'Real world 3D'), el('div.rows', rwRows)));
+    this.showRealWorld();
     // the map around the car is downloaded ahead and kept (maptiles.py MapPrefetch)
     this.mapStatus = el('small.cur', '');
     body.append(el('div.section', el('h3', 'Map download'),
@@ -691,6 +712,23 @@ export class Settings {
       this.app.segmented([['car', 'Car'], ['device', 'This screen']], s.positionSource === 'device' ? 'device' : 'car', v => set('positionSource', v)),
       this.positionNow));
     this.showPositionStatus();
+  }
+
+  /** Real world 3D's state (realworld.js stats): why it doesn't show, or what it has loaded and downloaded. */
+  showRealWorld() {
+    const out = this.realWorldNow;
+    if (!out) return;
+    const rw = this.app.scene && this.app.scene.realWorld;
+    const st = rw ? rw.stats() : null;
+    if (!st) { out.textContent = ''; return; }
+    const why = { 'no-key': 'Add a key above.', view: 'Shows in the Top and Drone views.', 'no-position': 'Waiting for a position.',
+      resolution: 'Hidden: the frame rate has the resolution at its lowest.', off: 'Off.' };
+    if (st.error) { out.textContent = st.error; return; }
+    if (st.why && why[st.why]) { out.textContent = why[st.why]; return; }
+    out.textContent = st.shown
+      ? `${st.visible} tiles drawn, ${st.cachedMB.toFixed(0)} MB kept, ${st.downloadedMB.toFixed(1)} MB downloaded` +
+        (st.downloading ? `, ${st.downloading} loading` : '') + (st.failed ? `, ${st.failed} failed` : '')
+      : `Loading (${st.downloadedMB.toFixed(1)} MB so far)...`;
   }
 
   /** The position source's state: the screen's last fix, or what's wrong. */

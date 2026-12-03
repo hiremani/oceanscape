@@ -78,7 +78,7 @@ android {
 
     androidResources {
         // stored as they are, so LocalServer can stream them from a file descriptor (the model is ~25 MB)
-        noCompress += listOf("glb", "js", "css", "html", "dbc", "json", "svg", "ico", "rknn")
+        noCompress += listOf("glb", "js", "css", "html", "dbc", "json", "svg", "ico", "rknn", "wasm")
     }
 
     compileOptions {

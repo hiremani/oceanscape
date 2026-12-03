@@ -528,6 +528,7 @@ class LocalServer(
             "jpg", "jpeg" -> "image/jpeg"
             "ico" -> "image/x-icon"
             "glb" -> "model/gltf-binary"
+            "wasm" -> "application/wasm"
             "dbc", "txt", "md" -> "text/plain; charset=utf-8"
             "woff2" -> "font/woff2"
             "woff" -> "font/woff"
