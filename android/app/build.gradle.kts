@@ -45,8 +45,8 @@ android {
         applicationId = "ai.sunnypilot.oceanscape.mallik"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.11.0"
+        versionCode = 32
+        versionName = "1.11.1"
         // arm64 only: the car's RK3588S, and the only ABI the CAN helper and Rockchip's NPU runtime come in
         ndk { abiFilters += "arm64-v8a" }
     }
