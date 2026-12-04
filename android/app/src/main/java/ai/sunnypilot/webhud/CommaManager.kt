@@ -225,7 +225,7 @@ class CommaManager(private val context: Context, private val link: () -> Link) {
             vars["CMD"] = c
         }
         val d = device()
-        if (spec.disturbs) refuseIfMoving(d, req.optDouble("speed", 0.0))
+        if (spec.disturbs) Motion.refusal(Motion.pageSpeed(req), Motion.canSpeed(), Motion.askComma(d))?.let { throw ApiError(409, it) }
         if (spec.disturbs && jobs.values.any { !it.done && ACTIONS[it.action]?.disturbs == true }) throw ApiError(409, "another job is still running")
         val title = spec.title + (vars["BRANCH"]?.let { " $it" } ?: "") + (vars["URL"]?.let { " from $it" } ?: "")
         val j = Job(jobSeq.incrementAndGet(), action, title)
@@ -289,21 +289,12 @@ class CommaManager(private val context: Context, private val link: () -> Link) {
         }
     }
 
-    /** Disruptive jobs wait for the car to stop: the bridge knows from openpilot, the page from the car's bus. */
-    private fun refuseIfMoving(d: Device, pageSpeed: Double) {
-        if (pageSpeed > MOVING_MS) throw ApiError(409, "not while the car is moving")
-        val st = Probe.request(d.host, d.port, "GET", "/api/status", timeoutMs = 3000)
-        val moving = st?.takeIf { it.first == 200 }?.let { runCatching { JSONObject(it.second).optBoolean("moving") }.getOrNull() }
-        if (moving == true) throw ApiError(409, "not while the car is moving")
-    }
-
     private data class Action(val title: String, val disturbs: Boolean, val timeoutMs: Long = 120_000, val needs: Set<String> = emptySet())
 
     companion object {
         private const val TAG = "WebHud"
         private const val SSH_CHECK_MS = 15_000L
         private const val MAX_JOB_OUTPUT = 512 * 1024
-        private const val MOVING_MS = 1.0
         private val BRANCH = Regex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
         private val REPO_URL = Regex("^(https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+|git@[A-Za-z0-9.-]+:[A-Za-z0-9._~/-]+)$")
         private val ACTIONS = mapOf(

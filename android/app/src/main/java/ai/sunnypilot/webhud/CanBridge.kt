@@ -79,6 +79,12 @@ object CanBridge {
         return arr.toString()
     }
 
+    /** The last payload (hex) held for [addr] on [bus] ("IBUS1" / "IBUS2"), or null. The helper repeats a frame's last
+     *  payload after its bus goes quiet: check [awake] too. */
+    fun frame(bus: String, addr: Int): String? = synchronized(latest) {
+        latest.values.firstOrNull { it.optString("bus") == bus && it.optInt("addr", -1) == addr }?.optString("data")
+    }
+
     /** Start the reader if it isn't already; safe to call repeatedly. */
     @Synchronized
     fun start(context: Context) {

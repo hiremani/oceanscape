@@ -32,7 +32,8 @@ import kotlin.concurrent.thread
  * silently and starts it again; without, Android's own installer asks on screen. Either way the HUD restarts, so
  * installing is refused while the car moves. Every request carries the page's [token], as /app/comma does.
  */
-class AppUpdater(private val context: Context, private val root: RootShell, private val appToken: () -> String) {
+class AppUpdater(private val context: Context, private val root: RootShell, private val appToken: () -> String,
+                 private val comma: () -> Device? = { null }) {
     private val dir = File(context.cacheDir, "update")
     private val lock = Any()
 
@@ -58,7 +59,7 @@ class AppUpdater(private val context: Context, private val root: RootShell, priv
             val json = when (path.removePrefix("/app/update").trimEnd('/') to method) {
                 "" to "GET" -> status()
                 "/check" to "POST" -> { check(); status() }
-                "/install" to "POST" -> { install(JSONObject(body ?: "{}").optDouble("speed", 0.0)); status() }
+                "/install" to "POST" -> { install(Motion.pageSpeed(JSONObject(body ?: "{}"))); status() }
                 else -> throw ApiError(404, "no such request")
             }
             200 to json.toString()
@@ -134,11 +135,12 @@ class AppUpdater(private val context: Context, private val root: RootShell, priv
 
     // ---- installing --------------------------------------------------------------------------------------
 
-    private fun install(speed: Double) {
-        if (speed > MOVING_MS) throw ApiError(409, "not while the car is moving: the HUD restarts to update")
+    private fun install(pageSpeed: Double?) {
         if (state in BUSY) throw ApiError(409, "an update is already under way")
         val r = latest ?: throw ApiError(409, "check for an update first")
         if (compareVersions(r.version, installed().versionName.orEmpty()) <= 0) throw ApiError(409, "${r.version} isn't newer than this app")
+        // the HUD restarts to update: only with the car known to be stopped (Motion), asked last as it may wait on the comma
+        Motion.refusal(pageSpeed, Motion.canSpeed(), Motion.askComma(comma()), ": the HUD restarts to update")?.let { throw ApiError(409, it) }
         state = "downloading"
         done = 0
         total = r.apkSize
@@ -287,7 +289,6 @@ class AppUpdater(private val context: Context, private val root: RootShell, priv
         private const val TAG = "WebHud"
         const val REPO = "hiremani/oceanscape"   // this fork's own releases (signed with hiremani's key)
         private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
-        private const val MOVING_MS = 1.0
         private const val ROOT_INSTALL_MS = 120_000L
         private val BUSY = setOf("downloading", "verifying", "installing", "confirm")
 

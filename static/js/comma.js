@@ -55,11 +55,12 @@ export class CommaPanel {
     return j;
   }
 
-  /** The car's speed (m/s) as the HUD has it: the app refuses disruptive jobs above walking pace. */
+  /** The car's speed (m/s) as the HUD has it, or null when it has none. The app refuses disruptive jobs above walking
+   *  pace, and only runs them when the car's bus or the comma says the car is stopped (Motion.kt): this never allows. */
   speed() {
     const st = this.app.state;
     const cs = st && st.op && st.op.carState, v = st && st.fisker && st.fisker.vehicle;
-    return cs ? Math.abs(cs.vEgo || 0) : v && v.speedKph != null ? v.speedKph / 3.6 : 0;
+    return cs && Number.isFinite(cs.vEgo) ? Math.abs(cs.vEgo) : v && Number.isFinite(v.speedKph) ? v.speedKph / 3.6 : null;
   }
 
   /** What runs on the comma, by its repository's name (sunnypilot, FrogPilot, openpilot…): the Comma tab works with any
