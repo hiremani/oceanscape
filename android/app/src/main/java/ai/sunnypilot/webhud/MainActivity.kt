@@ -20,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -399,6 +400,12 @@ class MainActivity : Activity(), Link.Listener, Infotainment.Listener, CanBridge
     }
 
     private inner class Chrome : WebChromeClient() {
+        // the page's console in logcat without the API keys in it (ConsoleLog)
+        override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+            ConsoleLog.log(m)
+            return true
+        }
+
         // Playback → upload a log
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             fileCallback?.onReceiveValue(null)

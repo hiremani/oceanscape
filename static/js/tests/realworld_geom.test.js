@@ -1,7 +1,7 @@
 // node --test static/js/tests/*.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ecef, ecefToMapMatrix, apply, realWorldWanted, nextGround, WGS84_A } from '../realworld_geom.js';
+import { ecef, ecefToMapMatrix, apply, realWorldWanted, nextGround, statusKind, pickGround, WGS84_A } from '../realworld_geom.js';
 
 const near = (a, b, tol = 0.05) => assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
 const LAT = 37.535, LON = -121.945;          // Fremont
@@ -52,4 +52,18 @@ test('ground: first found taken, then eased, a jump ignored', () => {
   assert.ok(g > -27 && g < -25);
   assert.equal(nextGround(-27, 15, 0.5), -27);      // a roof or a bridge
   assert.equal(nextGround(-27, NaN, 0.5), -27);
+});
+
+test('a refused key waits for a new key; no signal or too many requests is tried again', () => {
+  assert.equal(statusKind(200), null);
+  assert.equal(statusKind(undefined), null);
+  for (const st of [400, 401, 403, 404]) assert.equal(statusKind(st), 'key');
+  for (const st of [408, 429, 500, 503]) assert.equal(statusKind(st), 'retry');
+});
+
+test('ground: the lowest surface at first (not a roof or a tree), then the first below the ray', () => {
+  assert.equal(pickGround([12, 4, -0.3], false), -0.3);   // a car park roof, a tree, the road
+  assert.equal(pickGround([-0.3, -20], true), -0.3);      // on a bridge: the deck, not the river
+  assert.ok(Number.isNaN(pickGround([], true)));
+  assert.ok(Number.isNaN(pickGround(null, false)));
 });

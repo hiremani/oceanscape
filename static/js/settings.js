@@ -724,6 +724,7 @@ export class Settings {
     const why = { 'no-key': 'Add a key above.', view: 'Shows in the Top and Drone views.', 'no-position': 'Waiting for a position.',
       resolution: 'Hidden: the frame rate has the resolution at its lowest.', off: 'Off.' };
     if (st.error) { out.textContent = st.error; return; }
+    if (st.why === 'retry') { out.textContent = `Couldn't reach Google (no signal?): trying again in ${Math.ceil(st.retryS)} s.`; return; }
     if (st.why && why[st.why]) { out.textContent = why[st.why]; return; }
     out.textContent = st.shown
       ? `${st.visible} tiles drawn, ${st.cachedMB.toFixed(0)} MB kept, ${st.downloadedMB.toFixed(1)} MB downloaded` +

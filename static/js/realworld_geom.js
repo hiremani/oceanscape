@@ -49,7 +49,8 @@ export function apply(m, p) {
 export const REAL_WORLD_VIEWS = new Set(['top', 'drone']);
 
 /** Whether the layer is wanted, and if not why (Settings: Real world 3D shows it):
- *  {on, why: 'off' | 'no-key' | 'view' | 'resolution' | 'no-position' | null}. */
+ *  {on, why: 'off' | 'no-key' | 'view' | 'resolution' | 'no-position' | null}. realworld.js adds 'error' (a refused key,
+ *  until the key or the setting changes) and 'retry' (Google not reached, tried again after a while). */
 export function realWorldWanted({ setting, key, view, origin, resolutionFloor }) {
   if (setting !== true) return { on: false, why: 'off' };
   if (!key) return { on: false, why: 'no-key' };
@@ -66,4 +67,19 @@ export function nextGround(cur, found, dt, { tau = 2, maxJump = 25 } = {}) {
   if (cur == null) return found;
   if (Math.abs(found - cur) > maxJump) return cur;
   return cur + (found - cur) * (1 - Math.exp(-dt / tau));
+}
+
+/** What an HTTP status from Google means for the layer: 'key' when the key is refused (it isn't tried again until the
+ *  key or the setting changes), 'retry' when it may work later (no signal, too many requests, Google's side), or null. */
+export function statusKind(status) {
+  if (!(status >= 400)) return null;
+  return status === 408 || status === 429 || status >= 500 ? 'retry' : 'key';
+}
+
+/** The tiles' ground found under the car: on the first look the lowest surface on the way down (under trees, a bridge
+ *  or a car park roof is the road), after that the first one below a ray started just above the road (an overpass or
+ *  a tree over the road is above it). hits: the heights (m, in the map group's frame) the ray met, nearest first. */
+export function pickGround(hits, tracking) {
+  if (!hits || !hits.length) return NaN;
+  return tracking ? hits[0] : Math.min(...hits);
 }

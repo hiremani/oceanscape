@@ -14,7 +14,7 @@
 // at CACHE_MB, few downloads run at once, the layer goes at perf.js's resolution floor like the buildings, and stats()
 // says what is loaded, kept and downloaded so it can be measured on the car.
 import * as THREE from '../vendor/three.module.min.js';
-import { ecefToMapMatrix, realWorldWanted, nextGround } from './realworld_geom.js';
+import { ecefToMapMatrix, realWorldWanted, nextGround, statusKind, pickGround } from './realworld_geom.js';
 
 const VENDOR = new URL('../vendor/', import.meta.url).href;
 const ROAD_CLEAR = 0.3;        // m the tiles' ground sits below the drawn road
@@ -23,6 +23,8 @@ const ERROR_TARGET = 40;       // px of screen error the tiles may show (Google'
 const DOWNLOADS = 6;           // tile downloads at once (the library's Google default is 30)
 const PARSES = 3;
 const GROUND_MS = 400;         // how often the ground under the car is looked for
+const TRACK_ABOVE = 4;         // m above the road the ground ray starts once the ground is known (under an overpass)
+const RETRY_S = 20;            // s before tiles that didn't load (no signal, Google busy) are tried again
 const DISPOSE_S = 30;          // s without the layer before the tiles are let go
 const FADE_S = 0.6;
 const SCALE_FLOOR = 0.6;       // perf.js's lowest automatic resolution (buildings.js)
@@ -44,9 +46,9 @@ export class RealWorld {
     this.why = 'off';
     this.shown = false;          // drawn this frame (scene.js hides the drawn ground and the block buildings then)
     this.bytes = 0;              // downloaded since the tiles were made
-    this.error = null;
+    this.error = null;           // the key was refused: not tried again until the key or the setting changes
+    this.retryAt = 0;            // performance.now() when failed loads are next tried again
     this.raycaster = new THREE.Raycaster();
-    this.raycaster.firstHitOnly = true;
     this.attribution = '';
     // Google's attribution, required on screen while its tiles show (developers.google.com/maps/documentation/tile/policies)
     this.credit = typeof document !== 'undefined' ? document.createElement('div') : null;
@@ -62,9 +64,12 @@ export class RealWorld {
    *  worker's pose origin {lat, lon, seq}; pose: the view's pose (x east, y north, m); renderScale/autoScale: perf.js. */
   update({ setting, key, view, origin, pose, renderScale, autoScale, dt }) {
     const floor = autoScale && renderScale <= SCALE_FLOOR + 1e-3;
-    if (this.error && (!setting || key !== this.key)) { this.error = null; if (this.tiles) this._dispose(); }   // tried again with a new key
+    if (this.error && (!setting || key !== this.key)) this.error = null;   // tried again with a new key
+    if (this.error && this.tiles) this._dispose();                          // a refused key: let the tiles go
     const w = realWorldWanted({ setting, key, view, origin, resolutionFloor: floor });
-    this.why = this.error && w.on ? 'error' : w.why;
+    const t0 = this.tiles;
+    const waiting = !!t0 && !t0.root && t0.rootLoadingState === -1 /* FAILED (base/constants.js) */;
+    this.why = this.error && w.on ? 'error' : waiting && w.on ? 'retry' : w.why;
     this.unwanted = w.on ? 0 : this.unwanted + dt;
     if (this.tiles && (this.unwanted > DISPOSE_S || (key && key !== this.key) || !setting)) this._dispose();
     if (w.on && !this.tiles && !this.loading && !this.error) this._make(key);
@@ -89,14 +94,18 @@ export class RealWorld {
     }
     this.camera.updateMatrixWorld();
     t.setResolutionFromRenderer(this.camera, this.renderer);
-    t.update();
     const now = performance.now();
+    // the first tile set or tiles that didn't load (no signal, Google busy): tried again every RETRY_S
+    if ((t.stats.failed > 0 || t.rootLoadingState === -1) && now >= this.retryAt) {
+      if (this.retryAt) t.resetFailedTiles();
+      this.retryAt = now + RETRY_S * 1000;
+    }
+    t.update();
     if (now - this.groundAt > GROUND_MS) {
       const g = nextGround(this.ground, this._groundUnder(pose), (now - this.groundAt) / 1000);
       this.groundAt = now;
       if (g !== this.ground) { this.ground = g; this._place(); }
     }
-    if (t.rootLoadingState === -1 /* FAILED (base/constants.js) */ && !t.root && !this.error) this.error = 'The tiles didn\'t load: check the key has the Map Tiles API on.';
   }
 
   /** The fog while the real world shows (scene.js applies it), or null. */
@@ -108,6 +117,7 @@ export class RealWorld {
     const s = t ? t.stats : {};
     return {
       why: this.why, shown: this.shown, error: this.error,
+      retryS: this.retryAt ? Math.max(0, (this.retryAt - performance.now()) / 1000) : 0,
       visible: s.visible || 0, downloading: s.downloading || 0, parsing: s.parsing || 0, failed: s.failed || 0,
       cachedMB: t ? t.lruCache.cachedBytes / 1048576 : 0,
       downloadedMB: this.bytes / 1048576,
@@ -128,18 +138,22 @@ export class RealWorld {
       ]);
       const tiles = new TilesRenderer();
       const google = new GoogleCloudAuthPlugin({ apiToken: key, autoRefreshToken: false });
-      // count what comes down (the Content-Length, or the body when there is none)
       const fetchData = google.fetchData.bind(google);
       google.fetchData = async (uri, options) => {
         // the plugin renews its session on a 4xx, which throws before the first tile set is in (a refused key): only
         // once there is one
-        google.autoRefreshToken = !!(this.tiles && this.tiles.root);
+        google.autoRefreshToken = !!tiles.root;
         const res = await fetchData(uri, options);
+        if (this.tiles !== tiles) return res;   // let go (or a new key) since: nothing to count or report
+        // count what comes down: the Content-Length, or else a tile's body as the library reads it (no second copy)
         const n = Number(res.headers.get('content-length'));
         if (n > 0) this.bytes += n;
-        else res.clone().arrayBuffer().then(b => { this.bytes += b.byteLength; }, () => {});
-        if (res.status >= 400 && res.status < 500 && !(this.tiles && this.tiles.root)) {
-          this.error = `Google refused the request (${res.status}): check the key and that the Map Tiles API is on.`;
+        else if (res.ok) {
+          const read = res.arrayBuffer.bind(res);
+          res.arrayBuffer = async () => { const b = await read(); if (this.tiles === tiles) this.bytes += b.byteLength; return b; };
+        }
+        if (!tiles.root && statusKind(res.status) === 'key') {
+          this.error = `Google refused the key (${res.status}): check it and that the Map Tiles API is on.`;
         }
         return res;
       };
@@ -168,6 +182,7 @@ export class RealWorld {
       this.origin = null;
       this.ground = null;
       this.bytes = 0;
+      this.retryAt = 0;
     })().catch(e => { this.error = `Couldn't start: ${e.message}`; }).finally(() => { this.loading = null; });
   }
 
@@ -179,6 +194,7 @@ export class RealWorld {
     this.alpha = 0;
     this.shown = false;
     this.attribution = '';
+    this.retryAt = 0;
     if (this.credit) this.credit.style.display = 'none';
     if (!t) return;
     this.mapGroup.remove(t.group);
@@ -194,20 +210,27 @@ export class RealWorld {
     t.group.matrixWorldNeedsUpdate = true;
   }
 
-  // m above the ellipsoid of the tiles' surface under the car (a ray straight down in the map group's frame), or NaN
+  // m above the ellipsoid of the tiles' surface under the car (a ray straight down in the map group's frame), or NaN.
+  // The first look starts above any ground and takes the lowest surface (pickGround); later ones start TRACK_ABOVE
+  // over the road and take the first, falling back to the look from above when the road has gone (a wrong first one).
   _groundUnder(pose) {
     const t = this.tiles;
     if (!t || !t.root || !pose) return NaN;
     this.mapGroup.updateMatrixWorld();
     const m = this.mapGroup.matrixWorld;
-    const from = new THREE.Vector3(-pose.y, 9000, -pose.x).applyMatrix4(m);   // above any ground, whatever the offset now
+    const inv = new THREE.Matrix4().copy(m).invert();
     const down = new THREE.Vector3(0, -1, 0).transformDirection(m);
-    this.raycaster.set(from, down);
-    this.raycaster.far = 20000;
-    const hits = this.raycaster.intersectObject(t.group, true);
-    if (!hits.length) return NaN;
-    // back into the frame: the hit's height there plus the offset the tiles are moved down by now
-    const local = hits[0].point.clone().applyMatrix4(new THREE.Matrix4().copy(m).invert());
-    return local.y + (this.ground ?? 0) + ROAD_CLEAR;
+    const look = (fromY, tracking) => {
+      this.raycaster.set(new THREE.Vector3(-pose.y, fromY, -pose.x).applyMatrix4(m), down);
+      this.raycaster.far = 20000;
+      this.raycaster.firstHitOnly = tracking;
+      const hits = this.raycaster.intersectObject(t.group, true).map(h => h.point.applyMatrix4(inv).y);
+      return pickGround(hits, tracking);
+    };
+    const tracking = this.ground != null;
+    let y = tracking ? look(TRACK_ABOVE, true) : NaN;
+    if (!Number.isFinite(y)) y = look(9000, tracking);
+    // back from the frame: the height there plus the offset the tiles are moved down by now
+    return Number.isFinite(y) ? y + (this.ground ?? 0) + ROAD_CLEAR : NaN;
   }
 }
